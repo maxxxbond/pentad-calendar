@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pentad Calendar
+Name[uk]=Календар Pentad
+Comment=Calendar and focus timer
+Exec=pentad-calendar
+TryExec=pentad-calendar
+Icon=x-office-calendar
+Terminal=false
+StartupNotify=true
+Categories=Office;Calendar;

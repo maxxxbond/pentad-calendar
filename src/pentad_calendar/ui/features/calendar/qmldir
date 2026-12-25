@@ -1,0 +1,9 @@
+CalendarAgenda 1.0 CalendarAgenda.qml
+CalendarChoice 1.0 CalendarChoice.qml
+CalendarDateNavigation 1.0 CalendarDateNavigation.qml
+CalendarEditor 1.0 CalendarEditor.qml
+CalendarInspector 1.0 CalendarInspector.qml
+CalendarMonth 1.0 CalendarMonth.qml
+CalendarSidebar 1.0 CalendarSidebar.qml
+CalendarWeek 1.0 CalendarWeek.qml
+CalendarWorkspace 1.0 CalendarWorkspace.qml

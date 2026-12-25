@@ -1,0 +1,6 @@
+# Origin
+Calendar views, Organizer, event recurrence and date math, focus logic, theme and controls, icon/font assets, iCalendar parsing, and calendar logic tests are extracted from maxxxbond/pentad (commit d919cbbad847f3a42c56f28c730b0ede15f529d0), Copyright (C) 2026 maxxxbond and Pentad contributors. Additional asset copyrights remain with their respective authors. GPL-3.0-only unless individually noted. The original source is https://github.com/maxxxbond/pentad/tree/d919cbbad847f3a42c56f28c730b0ede15f529d0 .
+Standalone modifications replace shell-owned windows, settings and compositor pointer integration, add revision-checked application storage and a host for local ICS, focus and alarms. Imported code is not an unrelated third-party calendar.
+Geist font files: SIL Open Font License (LICENSES/geist-OFL-1.1.txt). Material Symbols assets: Apache-2.0 (LICENSES/material-symbols-Apache-2.0.txt). See docs/third-party/apca.md and upstream for colour algorithm references. The Pentad trademark policy is reproduced in TRADEMARK.md.
+
+The complete upstream LICENSES inventory and trademark text are retained unchanged, including notices for assets not bundled in this module. The actual bundled upstream content is identified above.
