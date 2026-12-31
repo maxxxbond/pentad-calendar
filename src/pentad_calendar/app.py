@@ -4,14 +4,14 @@ import argparse
 from datetime import date, datetime
 from pathlib import Path
 import json, os, sys
-from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
-from PySide6.QtCore import QObject, QUrl, QLocale, Signal, Slot
+from PySide6.QtCore import QObject, QUrl, QLocale, QDateTime, QTimeZone, Signal, Slot, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from .storage import Store
-from .ics import events_from_ics
+from .range_queue import RangeQueue
+from .ics import ComponentCache, events_from_components
 
 ROOT=Path(__file__).parent
 LIMIT=2*1024*1024
@@ -27,10 +27,16 @@ def local_zone():
 
 class Native(QObject):
     sourceRead = Signal(str,str)
+    sourceOpened = Signal(str,str)
+    _importFinished = Signal(str,object)
     def __init__(self, store=None):
         super().__init__()
         self.store=store or Store()
-        self.pool=ThreadPoolExecutor(1)
+        self.range_queue=RangeQueue(self._range_result)
+        self.import_queue=RangeQueue(self._import_result)
+        self._importFinished.connect(self._finish_import, Qt.ConnectionType.QueuedConnection)
+        self.imports=set()
+        self.components=ComponentCache()
         self.sources={}
         self.serial=0
         self.l10n=json.loads((ROOT/"ui/uk.json").read_text()) if QLocale.system().name().startswith("uk") else {}
@@ -52,6 +58,13 @@ class Native(QObject):
     def commit(self, revision, raw):
         return json.dumps(self.store.save(revision,raw))
 
+    @Slot(result=str)
+    def clockZone(self):
+        # Zone IDs distinguish regions with the same current offset but different
+        # future DST rules. An unknown ID disables the reminder plan cache.
+        zone = bytes(QTimeZone.systemTimeZoneId()).decode("utf-8", errors="replace")
+        return f"{zone}:{QDateTime.currentDateTime().offsetFromUtc()}" if zone else ""
+
     @Slot(str,str)
     def alert(self, title, body):
         if self.tray and self.tray.supportsMessages():
@@ -59,25 +72,50 @@ class Native(QObject):
 
     @Slot(QUrl,result=str)
     def openFile(self,url):
+        if not url.isLocalFile() or len(self.sources)+len(self.imports)>=16:
+            return ""
+        path=Path(url.toLocalFile())
+        if path.suffix.lower()!=".ics":
+            return ""
+        self.serial+=1
+        token=str(self.serial)
+        self.imports.add(token)
+        def read():
+            try:
+                if not path.is_file():
+                    raise ValueError
+                with path.open("rb") as f:
+                    data=f.read(LIMIT+1)
+                if len(data)>LIMIT:
+                    raise ValueError
+                text=data.decode("utf-8-sig")
+                if not text.lstrip().upper().startswith("BEGIN:VCALENDAR"):
+                    raise ValueError
+                return {"ok":True,"text":text,"label":path.name}
+            except (ValueError,OSError):
+                return {"ok":False}
+        if not self.import_queue.submit(token,read):
+            self.imports.discard(token)
+            return ""
+        return token
+
+    def _import_result(self,token,result):
         try:
-            if not url.isLocalFile():
-                raise ValueError
-            path=Path(url.toLocalFile())
-            if not path.is_file() or path.suffix.lower()!=".ics" or len(self.sources)>=16:
-                raise ValueError
-            with path.open("rb") as f:
-                data=f.read(LIMIT+1)
-            if len(data)>LIMIT:
-                raise ValueError
-            text=data.decode("utf-8-sig")
-            if not text.lstrip().upper().startswith("BEGIN:VCALENDAR"):
-                raise ValueError
-            self.serial+=1
-            id_=f"ics-{self.serial}"
-            self.sources[id_]=text
-            return json.dumps({"id":id_,"label":path.name})
-        except (ValueError,OSError):
-            return "{}"
+            self._importFinished.emit(token,result)
+        except RuntimeError:
+            pass  # Qt object already destroyed
+
+    @Slot(str,object)
+    def _finish_import(self,token,result):
+        if token not in self.imports:
+            return
+        self.imports.remove(token)
+        meta={}
+        if result.get("ok"):
+            id_=f"ics-{token}"
+            self.sources[id_]=result["text"]
+            meta={"id":id_,"label":result["label"]}
+        self.sourceOpened.emit(token,json.dumps(meta))
 
     @Slot(str,str,str,result=str)
     def readFileRange(self,source,start,end):
@@ -88,12 +126,34 @@ class Native(QObject):
             try:
                 lo,hi=(datetime.fromisoformat(x.replace("Z","+00:00")) for x in (start,end))
                 if not text or not 0 < (hi-lo).total_seconds() < 94*86400: raise ValueError
-                result={"ok":True,"events":events_from_ics(text,lo,hi,local_zone())}
+                result={"ok":True,"events":events_from_components(self.components.get(source,text),lo,hi,local_zone())}
             except (ValueError,OverflowError,TypeError):
                 result={"ok":False}
-            self.sourceRead.emit(token,json.dumps(result,ensure_ascii=False))
-        self.pool.submit(parse)
-        return token
+            return result
+        return token if self.range_queue.submit(token,parse) else ""
+
+    def _range_result(self,token,result):
+        try:
+            raw=json.dumps(result,ensure_ascii=False)
+        except (TypeError,ValueError):
+            raw='{"ok":false}'
+        try:
+            self.sourceRead.emit(token,raw)
+        except RuntimeError:
+            # The Qt receiver may already have been destroyed during shutdown.
+            pass
+
+    @Slot(str)
+    def cancelFileRange(self,token):
+        self.range_queue.cancel(token)
+
+    def shutdown(self):
+        self.imports.clear()
+        self.import_queue.stop()
+        self.range_queue.stop()
+        self.import_queue.shutdown()
+        self.range_queue.shutdown()
+        self.components.clear()
 
 def make_window(app, *, initial_date="", ics=None, store=None):
     engine=QQmlApplicationEngine()
@@ -116,6 +176,6 @@ def main(argv=None):
     app.setDesktopFileName("org.pentad.Calendar.Standalone")
     engine,native=make_window(app,initial_date=args.date.isoformat() if args.date else "",ics=args.ics)
     try: return app.exec()
-    finally: native.pool.shutdown(wait=True,cancel_futures=True)
+    finally: native.shutdown()
 
 if __name__=="__main__": raise SystemExit(main())

@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import re
+import sys
+from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
+from itertools import chain
 
 
 try:
@@ -87,11 +90,21 @@ def parse_value(params: dict, value: str, local):
     """A DATE as date, a DATE-TIME as an aware datetime (floating times are local)."""
     value = value.strip()
     if params.get("VALUE") == "DATE" or re.fullmatch(r"\d{8}", value):
-        return datetime.strptime(value[:8], "%Y%m%d").date()
+        raw = value[:8]
+        if len(raw) == 8 and raw.isascii() and raw.isdigit():
+            return date(int(raw[:4]), int(raw[4:6]), int(raw[6:8]))
+        return datetime.strptime(raw, "%Y%m%d").date()
     match = re.fullmatch(r"(\d{8}T\d{6})(Z?)", value)
     if not match:
         raise ValueError(value)
-    moment = datetime.strptime(match.group(1), "%Y%m%dT%H%M%S")
+    raw = match.group(1)
+    # The grammar above already validates the fixed-width ASCII form.
+    # Construct it directly; preserve strptime for non-ASCII digits.
+    if raw.isascii():
+        moment = datetime(int(raw[:4]), int(raw[4:6]), int(raw[6:8]),
+                          int(raw[9:11]), int(raw[11:13]), int(raw[13:15]))
+    else:
+        moment = datetime.strptime(raw, "%Y%m%dT%H%M%S")
     if match.group(2):
         return moment.replace(tzinfo=timezone.utc)
     return moment.replace(tzinfo=zone(params.get("TZID"), local))
@@ -219,7 +232,16 @@ def expand(start, rule: str, until_limit, local, since=None) -> list:
                 seen = sum(day >= start.weekday() for day in days) + (step - 1) * len(days)
         if step and count is not None and seen >= count:
             return []
-    last_step = step + 50000
+    if (since is not None and since.tzinfo is not None and count is None
+            and freq in ("MONTHLY", "YEARLY") and (is_date or start.tzinfo is not None)):
+        # Without COUNT, whole earlier calendar periods cannot affect the result.
+        # Keep the first intersecting period, in the event's own timezone.
+        viewing_day = since.astimezone(local if is_date else start.tzinfo).date()
+        months = (viewing_day.year - start.year) * 12 + viewing_day.month - start.month
+        period = interval * (12 if freq == "YEARLY" else 1)
+        step = max(0, months // period)
+    # Preserve the existing absolute monthly/yearly scan horizon.
+    last_step = 50000 if freq in ("MONTHLY", "YEARLY") else step + 50000
     while len(results) < MAX_INSTANCES and step < last_step:
         if freq == "DAILY":
             moment = start + timedelta(days=step * interval)
@@ -285,11 +307,15 @@ def links_of(props) -> list[str]:
     """Https links an event carries: its URL and conference fields first, then those in DESCRIPTION.
     Which of them is a meeting is the bar's call (logic/meetings.mjs)."""
     found: list[str] = []
-    texts = [value for key, _, value in props if key in LINK_FIELDS and value]
-    texts += [unescape(value) for key, _, value in props if key == "DESCRIPTION" and value]
+    # Only scan fields until enough distinct links were found. In particular,
+    # do not allocate every regex match or unescape later descriptions eagerly.
+    texts = chain(
+        (value for key, _, value in props if key in LINK_FIELDS and value),
+        (unescape(value) for key, _, value in props if key == "DESCRIPTION" and value),
+    )
     for text in texts:
-        for link in LINK_PATTERN.findall(text):
-            link = link.rstrip(".,;:!?")[:500]
+        for match in LINK_PATTERN.finditer(text):
+            link = match.group().rstrip(".,;:!?")[:500]
             if link not in found:
                 found.append(link)
             if len(found) >= MAX_LINKS:
@@ -297,11 +323,117 @@ def links_of(props) -> list[str]:
     return found
 
 
+class ComponentCache:
+    """Bounded, in-memory lexical data for immutable local calendar sources.
+
+    Date interpretation and occurrence expansion still run with the current
+    local timezone for every requested window. The serial reader owns this cache.
+    """
+    def __init__(self, budget=8 * 1024 * 1024, limit=16):
+        self.budget = budget
+        self.limit = limit
+        self.entries = OrderedDict()
+        self.estimates = OrderedDict()
+        self.bytes = 0
+        self.access = 0
+
+    def _evictions(self, size):
+        if size > self.budget or self.limit <= 0:
+            return None
+        available = self.budget - self.bytes
+        count = len(self.entries)
+        remove = []
+        for source, (_, _, charge, last) in self.entries.items():
+            if size <= available and count < self.limit:
+                break
+            # The reader visits as many as sixteen sources on each refresh.
+            # Do not displace a resident seen in that recent working set just
+            # to admit the next source in a cyclic scan.
+            if self.access - last <= self.limit:
+                return None
+            available += charge
+            count -= 1
+            remove.append(source)
+        return remove if size <= available and count < self.limit else None
+
+    def get(self, source, text):
+        self.access += 1
+        entry = self.entries.get(source)
+        if entry is not None:
+            old_text, parsed, size, _ = entry
+            if old_text == text:
+                self.entries[source] = (old_text, parsed, size, self.access)
+                self.entries.move_to_end(source)
+                return parsed
+            self.bytes -= size
+            del self.entries[source]
+        parsed = components(unfold(text), "VEVENT")
+        if self.limit <= 0 or self.budget <= 0:
+            return parsed
+        # A previous estimate may reject admission cheaply. It can never
+        # authorize admission: charge the actual new tree before retaining it.
+        fingerprint = (len(text), hash(text))
+        estimate = self.estimates.get(source)
+        if estimate is None or estimate[0] != fingerprint:
+            # First sighting is only a bounded marker. Do not retain or charge
+            # a lexical tree when someone opens a source for the first time.
+            self.estimates[source] = (fingerprint, None)
+            self.estimates.move_to_end(source)
+            if len(self.estimates) > self.limit:
+                self.estimates.popitem(last=False)
+            return parsed
+        self.estimates.move_to_end(source)
+        if estimate[1] is not None and self._evictions(estimate[1]) is None:
+            return parsed
+        size = self._size((text, parsed))
+        self.estimates[source] = (fingerprint, size)
+        self.estimates.move_to_end(source)
+        if len(self.estimates) > self.limit:
+            self.estimates.popitem(last=False)
+        remove = self._evictions(size)
+        if remove is None:
+            return parsed
+        for key in remove:
+            _, _, removed, _ = self.entries.pop(key)
+            self.bytes -= removed
+        self.entries[source] = (text, parsed, size, self.access)
+        self.bytes += size
+        return parsed
+
+    def _size(self, value):
+        # Account for the Python containers and strings retained by an entry.
+        # This is a conservative per-entry heap estimate, not process RSS.
+        # Parser trees are acyclic. Count shared references more than once
+        # instead of allocating a large visited set while admitting a source.
+        pending, size = [value], 0
+        while pending:
+            item = pending.pop()
+            size += sys.getsizeof(item)
+            if size > self.budget:
+                break
+            if isinstance(item, dict):
+                pending.extend(item.keys())
+                pending.extend(item.values())
+            elif isinstance(item, (list, tuple)):
+                pending.extend(item)
+        return size
+
+    def clear(self):
+        self.entries.clear()
+        self.estimates.clear()
+        self.bytes = 0
+        self.access = 0
+
+
 def events_from_ics(text: str, start: datetime, end: datetime, local=None) -> list[dict]:
+    return events_from_components(components(unfold(text), "VEVENT"), start, end, local)
+
+
+def events_from_components(prepared, start: datetime, end: datetime, local=None) -> list[dict]:
     local = local or datetime.now().astimezone().tzinfo
     events, overrides = [], {}
     parsed = []
-    for component in components(unfold(text), "VEVENT"):
+    for component in prepared:
         props = component["props"]
         try:
             params, value = first(props, "DTSTART")
@@ -323,10 +455,8 @@ def events_from_ics(text: str, start: datetime, end: datetime, local=None) -> li
         recurrence_params, recurrence = first(props, "RECURRENCE-ID")
         item = {
             "uid": uid or "", "begin": begin, "length": length,
-            "title": unescape(first(props, "SUMMARY")[1] or "").strip()[:300],
-            "location": unescape(first(props, "LOCATION")[1] or "").strip()[:300],
+            "props": props,  # presentation fields are read only for a visible occurrence
             "alarms": alarms_of(component), "rrule": first(props, "RRULE")[1],
-            "links": links_of(props),
             "cancelled": (status or "").upper() == "CANCELLED",
             "exdates": set(),
         }
@@ -352,6 +482,7 @@ def events_from_ics(text: str, start: datetime, end: datetime, local=None) -> li
         except (ValueError, TypeError, OverflowError):
             starts = [begin]  # a rule that cannot be read leaves the event itself
         replaced = overrides.get(item["uid"], set()) if item["rrule"] else set()
+        metadata = None
         for moment in starts:
             key = iso(moment, local)
             if key in item["exdates"] or key in replaced or item["cancelled"]:
@@ -362,9 +493,14 @@ def events_from_ics(text: str, start: datetime, end: datetime, local=None) -> li
                 continue
             if all_day and finish <= moment:
                 finish = moment + timedelta(days=1)
-            events.append({"uid": item["uid"], "title": item["title"] or "(untitled)", "location": item["location"],
+            if metadata is None:
+                props = item["props"]
+                metadata = (unescape(first(props, "SUMMARY")[1] or "").strip()[:300] or "(untitled)",
+                            unescape(first(props, "LOCATION")[1] or "").strip()[:300], links_of(props))
+            title, location, links = metadata
+            events.append({"uid": item["uid"], "title": title, "location": location,
                            "start": iso(moment, local), "end": iso(finish, local), "allDay": all_day,
-                           "alarms": item["alarms"], "links": item["links"]})
+                           "alarms": item["alarms"], "links": links})
             if len(events) >= MAX_INSTANCES:
                 return events
     return events

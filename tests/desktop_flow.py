@@ -12,7 +12,7 @@ def main():
     if len(sys.argv)==1:
         with tempfile.TemporaryDirectory() as td:
             env=dict(os.environ,XDG_DATA_HOME=td,PYTHONDONTWRITEBYTECODE="1")
-            for phase in ("write","reopen"):
+            for phase in ("write","reopen","narrow"):
                 subprocess.run([sys.executable,__file__,phase],env=env,check=True)
         return
     warnings=[]
@@ -42,10 +42,26 @@ def main():
         for c in text:QTest.keyClick(win,ord(c.upper()),Qt.KeyboardModifier.ShiftModifier if c.isupper() else Qt.KeyboardModifier.NoModifier)
         pump(30)
     def hot(key):QTest.keyClick(win,key,Qt.KeyboardModifier.ControlModifier);pump()
+    if sys.argv[1]=="narrow":
+        win.resize(420,400)
     win.requestActivate();pump()
     ws=elem("calendar-workspace");org=win.findChild(QObject,"calendar-organizer");assert org.property("localEventWritable")
     db=Store()
-    if sys.argv[1]=="write":
+    if sys.argv[1]=="narrow":
+        hot(Qt.Key.Key_N)
+        title=elem("calendar-editor-title")
+        save=elem("calendar-editor-save")
+        def fully_visible(item):
+            point=item.mapToScene(QPointF(0,0))
+            return point.x()>=0 and point.y()>=0 and point.x()+item.width()<=win.width()+1 and point.y()+item.height()<=win.height()+1
+        assert fully_visible(save), "Save must be accessible without scrolling at the minimum window size"
+        click("calendar-editor-save")
+        assert title.hasActiveFocus() and db.read()["doc"]["localEvents"]==[]
+        type_field("calendar-editor-title","NARROW FIXTURE")
+        click("calendar-editor-save")
+        assert db.read()["doc"]["localEvents"][0]["title"]=="NARROW FIXTURE"
+        print("narrow: visible Save, title validation and real GUI save at 420×400")
+    elif sys.argv[1]=="write":
         hot(Qt.Key.Key_N)
         type_field("calendar-editor-title","FIRST EVENT")
         elem("calendar-editor-repeat").setProperty("currentIndex",1)
@@ -91,5 +107,5 @@ def main():
         win.focusAction(); assert win.property("focusSession").toVariant()["phase"]=="idle"
         print("reopen: persisted edit, real GUI delete, month/week/agenda hotkeys, search focus, read-only ICS, focus start/stop")
     assert not warnings,warnings
-    win.close();bridge.pool.shutdown(wait=True);print("Qt warnings: 0")
+    win.close();bridge.shutdown();print("Qt warnings: 0")
 if __name__=="__main__":main()
