@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from datetime import date, datetime
 from pathlib import Path
-import json, os, sys
+import json, os, shutil, sys
 from zoneinfo import ZoneInfo
 from PySide6.QtCore import QObject, QUrl, QLocale, QDateTime, QTimeZone, Signal, Slot, Qt
 from PySide6.QtGui import QIcon
@@ -14,7 +14,34 @@ from .range_queue import RangeQueue
 from .ics import ComponentCache, events_from_components
 
 ROOT=Path(__file__).parent
+APP_ID="org.pentad.Calendar.Standalone"
 LIMIT=2*1024*1024
+
+def app_icon():
+    # The file, not only the theme name: a virtual environment is outside the icon search path.
+    return QIcon(str(ROOT/f"desktop/{APP_ID}.svg"))
+
+def add_to_menu(command=None):
+    """Put the launcher and its icon into the current user's application menu."""
+    command=Path(command or shutil.which(sys.argv[0]) or sys.argv[0]).absolute()
+    data=Path(os.environ.get("XDG_DATA_HOME") or Path.home()/".local/share")
+    launcher=data/"applications"/f"{APP_ID}.desktop"
+    icon=data/"icons/hicolor/scalable/apps"/f"{APP_ID}.svg"
+    # Exec quoting: https://specifications.freedesktop.org/desktop-entry-spec/latest/exec-variables.html
+    quoted=str(command)
+    for char in '\\"`$':
+        quoted=quoted.replace(char,"\\"+char)
+    quoted='"'+quoted.replace("\\","\\\\").replace("%","%%")+'"'
+    lines=[]
+    for line in (ROOT/f"desktop/{APP_ID}.desktop").read_text().splitlines():
+        if line.startswith("Exec="): line=f"Exec={quoted}"
+        elif line.startswith("TryExec="): line="TryExec="+str(command).replace("\\","\\\\")
+        lines.append(line)
+    for target in (launcher,icon):
+        target.parent.mkdir(parents=True,exist_ok=True)
+    shutil.copyfile(ROOT/f"desktop/{APP_ID}.svg",icon)
+    launcher.write_text("\n".join(lines)+"\n")
+    return launcher
 
 def local_zone():
     try:
@@ -42,7 +69,7 @@ class Native(QObject):
         self.l10n=json.loads((ROOT/"ui/uk.json").read_text()) if QLocale.system().name().startswith("uk") else {}
         self.tray=None
         if QSystemTrayIcon.isSystemTrayAvailable():
-            self.tray=QSystemTrayIcon(QIcon.fromTheme("x-office-calendar"),self)
+            self.tray=QSystemTrayIcon(app_icon(),self)
             self.tray.setToolTip("Pentad Calendar")
             self.tray.show()
 
@@ -170,10 +197,15 @@ def main(argv=None):
     p=argparse.ArgumentParser(description="Standalone Pentad Calendar")
     p.add_argument("--date",type=date.fromisoformat,help="initial date (YYYY-MM-DD)")
     p.add_argument("--ics",type=Path,help="open a read-only local iCalendar file for this session")
+    p.add_argument("--add-to-menu",action="store_true",help="add Pentad Calendar to your application menu and exit")
     args=p.parse_args(argv)
+    if args.add_to_menu:
+        print(f"Added {add_to_menu()}")
+        return 0
     app=QApplication([sys.argv[0]])
     app.setApplicationName("Pentad Calendar")
-    app.setDesktopFileName("org.pentad.Calendar.Standalone")
+    app.setDesktopFileName(APP_ID)
+    app.setWindowIcon(app_icon())
     engine,native=make_window(app,initial_date=args.date.isoformat() if args.date else "",ics=args.ics)
     try: return app.exec()
     finally: native.shutdown()

@@ -26,6 +26,20 @@ ColumnLayout {
     property string validation: ""
     property string validationField: ""
     property string lastInput: "title"
+    // The last complete start, so the end can follow it while a new one is typed.
+    property var settledStart: ({startDay: initial.startDay || "", startTime: initial.startTime || "00:00"})
+    function startEdited(field) {
+        clearError(field);
+        const next = {startDay: startDay.text, startTime: startTime.text || "00:00", endDay: endDay.text, endTime: endTime.text || "00:00"};
+        if (!Dates.startComplete(next)) return;
+        const end = Dates.endAfterStartMove(settledStart, next);
+        settledStart = {startDay: next.startDay, startTime: next.startTime};
+        if (!end) return;
+        endDay.text = end.endDay;
+        if (endTime.text) endTime.text = end.endTime;
+        clearError("endDay");
+        clearError("endTime");
+    }
     readonly property var entered: Object.assign({}, initial, {title:titleField.text, allDay:allDay.checked,
         startDay:startDay.text, endDay:endDay.text, startTime:startTime.text, endTime:endTime.text,
         originalStart:enteredStartInstant, originalEnd:enteredEndInstant,
@@ -84,6 +98,7 @@ ColumnLayout {
         allDay.checked = next.allDay;
         startDay.text = next.startDay;
         startTime.text = next.startTime;
+        settledStart = {startDay: next.startDay, startTime: next.startTime || "00:00"};
         endDay.text = next.endDay;
         endTime.text = next.endTime;
         repeatField.currentIndex = Math.max(0, repetitions.indexOf(next.repeat));
@@ -223,7 +238,7 @@ ColumnLayout {
                     error: formPane.validationField === "startDay"
                     Accessible.description: formPane.errorFor("startDay")
                     onActiveFocusChanged: if (activeFocus) formPane.lastInput = "startDay"
-                    onTextEdited: formPane.clearError("startDay")
+                    onTextEdited: formPane.startEdited("startDay")
                     Layout.fillWidth: true; Layout.minimumWidth: 0; implicitHeight: Metrics.controlMedium; fill: Theme.tokens.surfaceOverlay
                     text: formPane.initial.startDay || ""; placeholderText: "YYYY-MM-DD"; accessibleName: formPane.calendar.tr("Start date, YYYY-MM-DD")
                 }
@@ -232,7 +247,7 @@ ColumnLayout {
                     error: formPane.validationField === "startTime"
                     Accessible.description: formPane.errorFor("startTime")
                     onActiveFocusChanged: if (activeFocus) formPane.lastInput = "startTime"
-                    onTextEdited: formPane.clearError("startTime")
+                    onTextEdited: formPane.startEdited("startTime")
                     Layout.preferredWidth: 68; implicitHeight: Metrics.controlMedium; fill: Theme.tokens.surfaceOverlay
                     text: formPane.initial.startTime || ""; placeholderText: "HH:MM"; accessibleName: formPane.calendar.tr("Start time, HH:MM")
                 }

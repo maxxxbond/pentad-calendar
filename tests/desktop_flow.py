@@ -64,6 +64,8 @@ def main():
     elif sys.argv[1]=="write":
         hot(Qt.Key.Key_N)
         type_field("calendar-editor-title","FIRST EVENT")
+        type_field("calendar-editor-start-time","14:00")
+        assert elem("calendar-editor-end-time").property("text")=="15:00", "The end must follow a later start"
         elem("calendar-editor-repeat").setProperty("currentIndex",1)
         click("calendar-editor-save")
         row=db.read()["doc"]["localEvents"][0]

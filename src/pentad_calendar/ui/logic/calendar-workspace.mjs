@@ -280,6 +280,23 @@ export function rebaseDraft(initial, entered, latest, keepMine) {
   return {draft, changedElsewhere, conflicts};
 }
 
+// Civil minutes of a complete "YYYY-MM-DD" and "HH:MM" pair, or null while it is still being typed.
+function civilStamp(day, time) {
+  const clock = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(time || '')), date = parseDayKey(day);
+  if (!clock || !date) return null;
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), +clock[1], +clock[2]) / msPerMinute;
+}
+export function startComplete(draft) { return civilStamp(draft.startDay, draft.startTime) !== null; }
+// Moving the start keeps the length: the end moves by the same civil time. Returns null when there
+// is nothing to move, so an end the user is still fixing stays as typed.
+export function endAfterStartMove(previous, next) {
+  const from = civilStamp(previous.startDay, previous.startTime), to = civilStamp(next.startDay, next.startTime);
+  const end = civilStamp(next.endDay, next.endTime);
+  if (from === null || to === null || end === null || from === to || end < from) return null;
+  const moved = new Date((end + to - from) * msPerMinute);
+  return { endDay: [moved.getUTCFullYear(), pad(moved.getUTCMonth() + 1), pad(moved.getUTCDate())].join('-'),
+    endTime: pad(moved.getUTCHours()) + ':' + pad(moved.getUTCMinutes()) };
+}
 export function inputFrom(draft) {
   const title = String(draft.title || '').trim(), allDay = !!draft.allDay;
   if (!title) return { error: 'title', field: 'title' };

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { dayKey, parseDayKey } from '../src/pentad_calendar/ui/logic/organizer.mjs';
-import { weekDates, plusDays, plusMonths, filtered, sources, agendaGroups, positioned, plannerLayout, weekBlocks, inputFrom, draftFrom, identity, refreshedOccurrence, draftChanged, rebaseDraft, dateWithDirection } from '../src/pentad_calendar/ui/logic/calendar-workspace.mjs';
+import { weekDates, plusDays, plusMonths, filtered, sources, agendaGroups, positioned, plannerLayout, weekBlocks, inputFrom, draftFrom, identity, refreshedOccurrence, draftChanged, rebaseDraft, dateWithDirection, endAfterStartMove } from '../src/pentad_calendar/ui/logic/calendar-workspace.mjs';
 
 const day = parseDayKey('2026-12-21');
 const d = (title, start, end, extra = {}) => ({title, start, end, allDay:true, sourceId:'holidays', ...extra});
@@ -219,4 +219,13 @@ test('half-hour folds insert only the repeated half-hour', () => {
     assert.equal(weekTicks(null).length,24);
   `],{env:{...process.env,TZ:'Australia/Lord_Howe'},encoding:'utf8'});
   assert.equal(r.status,0,r.stderr);
+});
+
+test('moving the start keeps the length of the event', () => {
+  const from = {startDay:'2027-01-09', startTime:'09:00'}, end = {endDay:'2027-01-09', endTime:'10:30'};
+  assert.deepEqual(endAfterStartMove(from, {startDay:'2027-01-09', startTime:'14:00', ...end}), {endDay:'2027-01-09', endTime:'15:30'});
+  assert.deepEqual(endAfterStartMove(from, {startDay:'2027-01-09', startTime:'23:15', ...end}), {endDay:'2027-01-10', endTime:'00:45'});
+  assert.deepEqual(endAfterStartMove(from, {startDay:'2026-12-31', startTime:'09:00', ...end}), {endDay:'2026-12-31', endTime:'10:30'});
+  assert.equal(endAfterStartMove(from, {startDay:'2027-01-09', startTime:'1', ...end}), null);
+  assert.equal(endAfterStartMove(from, {startDay:'2027-01-09', startTime:'14:00', endDay:'2027-01-09', endTime:'08:00'}), null);
 });
